@@ -1,0 +1,53 @@
+# Baut die iOS-App (iPhone + iPad) auf einem Mac von GitHub – kostenlos und
+# ohne eigenen Mac. Ergebnis ist eine UNSIGNIERTE .ipa-Datei, die du unter
+# Windows mit Sideloadly und deiner normalen Apple-ID installierst
+# (siehe README, Abschnitt "Weg C").
+#
+# Start: GitHub → Reiter "Actions" → "iOS-App bauen (unsigniert)" → "Run workflow".
+# Der Build startet nur auf Knopfdruck, damit keine Gratis-Minuten verbraucht
+# werden.
+
+name: iOS-App bauen (unsigniert)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  ios:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - name: Code holen
+        uses: actions/checkout@v7
+
+      - name: Flutter installieren
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          # Dieselbe Version wie auf dem Entwicklungs-PC.
+          flutter-version: 3.50.1
+          cache: true
+
+      - name: Abhängigkeiten laden
+        run: flutter pub get
+
+      - name: Tests ausführen
+        run: flutter test
+
+      - name: iOS-App bauen (ohne Signatur)
+        run: flutter build ios --release --no-codesign
+
+      - name: Als .ipa verpacken
+        run: |
+          mkdir -p build/ipa/Payload
+          cp -R build/ios/iphoneos/Runner.app build/ipa/Payload/
+          cd build/ipa
+          zip -qry Klavier-Trainer.ipa Payload
+          ls -lh Klavier-Trainer.ipa
+
+      - name: .ipa zum Herunterladen bereitstellen
+        uses: actions/upload-artifact@v7
+        with:
+          name: Klavier-Trainer-ipa
+          path: build/ipa/Klavier-Trainer.ipa
+          retention-days: 14

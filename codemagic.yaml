@@ -1,0 +1,70 @@
+# Cloud-Build für das iPhone ohne eigenen Mac (Codemagic, https://codemagic.io).
+# Zwei Workflows: "ios-unsigniert" (kostenlos, für Sideloadly) und
+# "ios-testflight" (mit Apple-Developer-Konto).
+#
+# Voraussetzungen für ios-testflight (siehe README, Abschnitt "Weg B"):
+#   * Projekt liegt in einem (privaten) Git-Repository, z. B. auf GitHub
+#   * Kostenpflichtiges Apple-Developer-Konto (99 €/Jahr)
+#   * In Codemagic: Team-Integration "App Store Connect API key" mit dem Namen
+#     KLAVIER_ASC_KEY anlegen (Teams → Integrations)
+#   * In App Store Connect eine App mit der Bundle-ID unten anlegen
+
+workflows:
+  # KOSTENLOS: unsignierte .ipa für die Installation mit Sideloadly
+  # (kein Apple-Developer-Konto nötig, siehe README "Weg C").
+  ios-unsigniert:
+    name: iOS unsigniert (für Sideloadly)
+    max_build_duration: 45
+    instance_type: mac_mini_m2
+    environment:
+      flutter: 3.50.1
+      xcode: latest
+      cocoapods: default
+    scripts:
+      - name: Abhängigkeiten laden
+        script: flutter pub get
+      - name: Tests ausführen
+        script: flutter test
+      - name: iOS-App bauen (ohne Signatur)
+        script: flutter build ios --release --no-codesign
+      - name: Als .ipa verpacken
+        script: |
+          mkdir -p build/ipa/Payload
+          cp -R build/ios/iphoneos/Runner.app build/ipa/Payload/
+          cd build/ipa && zip -qry Klavier-Trainer.ipa Payload
+    artifacts:
+      - build/ipa/Klavier-Trainer.ipa
+
+  # KOSTENPFLICHTIG (Apple-Developer-Konto 99 €/Jahr): Build für TestFlight.
+  ios-testflight:
+    name: iOS → TestFlight
+    max_build_duration: 60
+    instance_type: mac_mini_m2
+    integrations:
+      app_store_connect: KLAVIER_ASC_KEY
+    environment:
+      flutter: stable
+      xcode: latest
+      cocoapods: default
+      ios_signing:
+        distribution_type: app_store
+        bundle_identifier: de.klaviertrainer.klavierTrainer
+    scripts:
+      - name: Abhängigkeiten laden
+        script: flutter pub get
+      - name: Tests ausführen
+        script: flutter test
+      - name: Signierung einrichten
+        script: xcode-project use-profiles
+      - name: iOS-App bauen
+        script: |
+          # BUILD_NUMBER zählt Codemagic bei jedem Build automatisch hoch.
+          flutter build ipa --release \
+            --build-number=$BUILD_NUMBER \
+            --export-options-plist=/Users/builder/export_options.plist
+    artifacts:
+      - build/ios/ipa/*.ipa
+    publishing:
+      app_store_connect:
+        auth: integration
+        submit_to_testflight: true

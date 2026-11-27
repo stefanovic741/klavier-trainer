@@ -1,0 +1,10 @@
+# Textdateien im Repository immer mit Unix-Zeilenenden speichern
+# (wichtig für die Build-Skripte auf dem Mac von GitHub/Codemagic).
+* text=auto
+
+# Binärdateien nie verändern.
+*.tflite binary
+*.png binary
+*.jpg binary
+*.mxl binary
+*.mid binary

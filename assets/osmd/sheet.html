@@ -1,0 +1,237 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+<title>Notenblatt</title>
+<style>
+  html, body { margin: 0; padding: 0; background: #fff; }
+  body { -webkit-user-select: none; user-select: none; }
+  #sheet { padding: 4px 0 40vh 0; }
+  #status { font: 14px -apple-system, Roboto, sans-serif; color: #666; padding: 16px; }
+</style>
+<!-- OpenSheetMusicDisplay (BSD-3-Lizenz), lokal gebündelt: läuft komplett offline. -->
+<script src="opensheetmusicdisplay.min.js"></script>
+</head>
+<body>
+<div id="status">Notenblatt wird geladen …</div>
+<div id="sheet"></div>
+<script>
+/*
+ * Brücke zwischen Flutter und OpenSheetMusicDisplay.
+ *
+ * Flutter ruft die Funktionen in window.klavier per runJavaScript auf.
+ * Rückmeldungen gehen als JSON über den JavaScript-Kanal "KlavierBridge".
+ * Zeitangaben sind wie in der App in Vierteln (Beats) ab Stückbeginn.
+ */
+(function () {
+  'use strict';
+
+  function senden(nachricht) {
+    var text = JSON.stringify(nachricht);
+    if (window.KlavierBridge && window.KlavierBridge.postMessage) {
+      window.KlavierBridge.postMessage(text);
+    } else {
+      // Im normalen Browser (zum Testen) nur protokollieren.
+      console.log('KlavierBridge:', text);
+    }
+  }
+
+  var osmd = null;
+  var zeitpunkte = [];   // Beat jeder Cursor-Position
+  var cursorIndex = 0;   // aktuelle Cursor-Position
+  var HALBTON_OFFSET = 12; // OSMD-halfTone + 12 = MIDI-Nummer
+
+  function cursor() { return osmd.cursor; }
+
+  function aktuellerBeat() {
+    return cursor().Iterator.currentTimeStamp.RealValue * 4;
+  }
+
+  /** Durchläuft das Stück einmal und merkt sich alle Cursor-Zeitpunkte. */
+  function sammleZeitpunkte() {
+    zeitpunkte = [];
+    var c = cursor();
+    c.reset();
+    var schutz = 0;
+    while (!c.Iterator.EndReached && schutz++ < 200000) {
+      zeitpunkte.push(aktuellerBeat());
+      c.next();
+    }
+    c.reset();
+    cursorIndex = 0;
+  }
+
+  /** Bewegt den Cursor auf die Position mit dem gegebenen Index. */
+  function geheZuIndex(ziel) {
+    var c = cursor();
+    ziel = Math.max(0, Math.min(ziel, zeitpunkte.length - 1));
+    if (ziel < cursorIndex) {
+      c.reset();
+      cursorIndex = 0;
+    }
+    while (cursorIndex < ziel && !c.Iterator.EndReached) {
+      c.next();
+      cursorIndex++;
+    }
+    c.show();
+  }
+
+  /** Index der ersten Cursor-Position mit Zeitpunkt >= beat. */
+  function indexFuerBeat(beat) {
+    for (var i = 0; i < zeitpunkte.length; i++) {
+      if (zeitpunkte[i] >= beat - 1e-4) return i;
+    }
+    return zeitpunkte.length - 1;
+  }
+
+  /** Scrollt so, dass der Cursor im oberen Drittel steht. */
+  function scrolleZumCursor(sanft) {
+    var el = cursor().cursorElement;
+    if (!el) return;
+    var r = el.getBoundingClientRect();
+    var ziel = window.scrollY + r.top - window.innerHeight * 0.25;
+    var sichtbar = r.top > window.innerHeight * 0.1 && r.bottom < window.innerHeight * 0.75;
+    if (!sichtbar) {
+      window.scrollTo({ top: Math.max(0, ziel), behavior: sanft ? 'smooth' : 'auto' });
+    }
+  }
+
+  function midiVon(gnote) {
+    var n = gnote.sourceNote;
+    if (!n || n.isRest() || n.halfTone === undefined) return null;
+    return n.halfTone + HALBTON_OFFSET;
+  }
+
+  function setzeFarbe(el, farbe) {
+    // Das Element selbst kann bereits der Notenkopf (<path>) sein.
+    var teile = [el].concat(Array.prototype.slice.call(
+        el.querySelectorAll('path, rect, ellipse, circle, text')));
+    for (var i = 0; i < teile.length; i++) {
+      teile[i].setAttribute('fill', farbe);
+      teile[i].setAttribute('stroke', farbe);
+    }
+  }
+
+  /*
+   * Färbt die Notenköpfe der gegebenen Noten. Ein Akkord ist in VexFlow
+   * EIN Element mit mehreren Notenköpfen. Deshalb werden die Köpfe nach
+   * ihrer vertikalen Lage sortiert (unten = tiefster Ton) und den nach
+   * Tonhöhe sortierten Noten zugeordnet.
+   */
+  function faerbeNoten(gnotes, farben) {
+    var gruppen = new Map();
+    for (var i = 0; i < gnotes.length; i++) {
+      var midi = midiVon(gnotes[i]);
+      if (midi === null) continue;
+      var vf = gnotes[i].getVFNoteSVG ? gnotes[i].getVFNoteSVG() : null;
+      var schluessel = vf || gnotes[i];
+      if (!gruppen.has(schluessel)) gruppen.set(schluessel, { gnote: gnotes[i], toene: [] });
+      gruppen.get(schluessel).toene.push(midi);
+    }
+    gruppen.forEach(function (gruppe) {
+      var koepfe = gruppe.gnote.getNoteheadSVGs ? gruppe.gnote.getNoteheadSVGs() : [];
+      var toene = gruppe.toene.slice().sort(function (a, b) { return a - b; });
+      if (koepfe.length !== toene.length) {
+        // Unerwartete Struktur: ganze Note in der Farbe des ersten Tons.
+        var f = farben[String(toene[0])];
+        var g = gruppe.gnote.getSVGGElement && gruppe.gnote.getSVGGElement();
+        if (f && g) setzeFarbe(g, f);
+        return;
+      }
+      koepfe = koepfe.slice().sort(function (a, b) {
+        return b.getBBox().y - a.getBBox().y;
+      });
+      for (var k = 0; k < koepfe.length; k++) {
+        var farbe = farben[String(toene[k])];
+        if (farbe) setzeFarbe(koepfe[k], farbe);
+      }
+    });
+  }
+
+  window.klavier = {
+    /** Lädt MusicXML-Text und rendert das Notenblatt. */
+    laden: function (xml, zoom) {
+      var status = document.getElementById('status');
+      try {
+        osmd = new opensheetmusicdisplay.OpenSheetMusicDisplay('sheet', {
+          backend: 'svg',
+          autoResize: true,
+          drawTitle: true,
+          drawPartNames: false,
+          drawingParameters: 'compacttight',
+          followCursor: false,
+          cursorsOptions: [{ type: 0, color: '#2979FF', alpha: 0.35, follow: false }]
+        });
+      } catch (e) {
+        status.textContent = 'Fehler: ' + e;
+        senden({ typ: 'fehler', text: String(e) });
+        return;
+      }
+      osmd.load(xml).then(function () {
+        osmd.zoom = zoom || 1.0;
+        osmd.render();
+        status.style.display = 'none';
+        cursor().show();
+        sammleZeitpunkte();
+        cursor().show();
+        senden({ typ: 'geladen', zeitpunkte: zeitpunkte, takte: osmd.Sheet.SourceMeasures.length });
+      }).catch(function (e) {
+        status.textContent = 'Das Notenblatt konnte nicht angezeigt werden: ' + e;
+        senden({ typ: 'fehler', text: String(e) });
+      });
+    },
+
+    /** Setzt den Cursor auf den Schritt am gegebenen Beat und scrollt mit. */
+    cursorAufBeat: function (beat, sanft) {
+      if (!osmd) return;
+      geheZuIndex(indexFuerBeat(beat));
+      scrolleZumCursor(sanft !== false);
+    },
+
+    /**
+     * Färbt Noten unter dem Cursor. farben: { "60": "#2e7d32", ... }
+     * Noten ohne Eintrag bleiben unverändert.
+     */
+    faerbeAktuelle: function (farben) {
+      if (!osmd) return;
+      faerbeNoten(cursor().GNotesUnderCursor(), farben);
+    },
+
+    /** Färbt Noten am gegebenen Beat (bewegt dazu kurz den Cursor). */
+    faerbeBeiBeat: function (beat, farben) {
+      if (!osmd) return;
+      var vorher = cursorIndex;
+      geheZuIndex(indexFuerBeat(beat));
+      window.klavier.faerbeAktuelle(farben);
+      geheZuIndex(vorher);
+    },
+
+    /** Entfernt alle Färbungen (neu rendern) und behält die Cursorposition. */
+    farbenZuruecksetzen: function () {
+      if (!osmd) return;
+      var idx = cursorIndex;
+      osmd.render();
+      cursorIndex = 0;
+      cursor().reset();
+      geheZuIndex(idx);
+    },
+
+    /** Liefert die MIDI-Nummern unter dem Cursor (für Tests/Diagnose). */
+    toeneUnterCursor: function () {
+      if (!osmd) return [];
+      return cursor().GNotesUnderCursor().map(midiVon).filter(function (m) { return m !== null; });
+    },
+
+    zoom: function (faktor) {
+      if (!osmd) return;
+      osmd.zoom = faktor;
+      window.klavier.farbenZuruecksetzen();
+    }
+  };
+
+  senden({ typ: 'bereit' });
+})();
+</script>
+</body>
+</html>
